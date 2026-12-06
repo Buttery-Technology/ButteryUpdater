@@ -277,7 +277,12 @@ public struct AppUpdateInstaller: Sendable {
 		expectedVersion: String,
 		runningOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
 	) throws {
-		try ensureSupportsRunningOS(bundle: staged, runningOS: runningOS)
+		do {
+			try ensureSupportsRunningOS(bundle: staged, runningOS: runningOS)
+		} catch {
+			cleanupStaging()
+			throw error
+		}
 
 		let parent = target.deletingLastPathComponent()
 		let backup = parent.appendingPathComponent(".\(target.lastPathComponent).backup", isDirectory: true)

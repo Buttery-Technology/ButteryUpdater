@@ -215,6 +215,21 @@ final class AppUpdateInstallerTests: XCTestCase {
 		XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("which.txt"), encoding: .utf8), "old")
 	}
 
+	func test_installBundle_refusalClearsStaging() throws {
+		let target = sandboxRoot.appendingPathComponent("ButteryAI.app", isDirectory: true)
+		let staging = installer.workingDirectory.appendingPathComponent("staging", isDirectory: true)
+		let staged = staging.appendingPathComponent("ButteryAI.app", isDirectory: true)
+		try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+		try makeFakeBundle(at: target, marker: "old")
+		try makeFakeBundle(at: staged, marker: "new")
+		try writeInfoPlist(in: staged, minimumSystemVersion: "26.0")
+
+		XCTAssertThrowsError(try installer.installBundle(staged: staged, target: target, expectedVersion: "2.0.0", runningOS: os(15, 6, 1)))
+
+		XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+		XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("which.txt"), encoding: .utf8), "old")
+	}
+
 	func test_installBundle_installsWhenRunningOSMeetsMinimum() throws {
 		let target = sandboxRoot.appendingPathComponent("ButteryAI.app", isDirectory: true)
 		let staged = sandboxRoot.appendingPathComponent("staged/ButteryAI.app", isDirectory: true)
@@ -251,6 +266,15 @@ final class AppUpdateInstallerTests: XCTestCase {
 
 		try writeInfoPlist(in: bundle, minimumSystemVersion: nil)
 		XCTAssertNoThrow(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(15, 0)))
+	}
+
+	func test_ensureSupportsRunningOS_passesAnUnparseableMinimum() throws {
+		let bundle = sandboxRoot.appendingPathComponent("Check.app", isDirectory: true)
+		try makeFakeBundle(at: bundle, marker: "x")
+		for value in ["twenty-six", "26.0.0.1", "26..0", ""] {
+			try writeInfoPlist(in: bundle, minimumSystemVersion: value)
+			XCTAssertNoThrow(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(15, 0)), value)
+		}
 	}
 
 	func test_parseOSVersion() {
