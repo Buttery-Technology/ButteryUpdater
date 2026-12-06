@@ -219,6 +219,45 @@ public struct AppUpdateInstaller: Sendable {
 		#endif
 	}
 
+	// MARK: - Minimum OS
+
+	/// Throws `.unsupportedOSVersion` if the bundle's `LSMinimumSystemVersion`
+	/// is newer than `runningOS`. A bundle without the key passes.
+	public func ensureSupportsRunningOS(
+		bundle: URL,
+		runningOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+	) throws {
+		let plistURL = bundle.appendingPathComponent("Contents/Info.plist")
+		guard let data = try? Data(contentsOf: plistURL),
+			  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+			  let required = plist["LSMinimumSystemVersion"] as? String else {
+			return
+		}
+		guard let requiredVersion = Self.parseOSVersion(required) else {
+			logger.warning("Ignoring unparseable LSMinimumSystemVersion '\(required)' in \(bundle.lastPathComponent)")
+			return
+		}
+		let running = [runningOS.majorVersion, runningOS.minorVersion, runningOS.patchVersion]
+		if requiredVersion.lexicographicallyPrecedes(running) || requiredVersion == running {
+			return
+		}
+		let runningString = running.map(String.init).joined(separator: ".")
+		logger.error("Refusing update: \(bundle.lastPathComponent) requires macOS \(required), running \(runningString)")
+		throw AppUpdateError.unsupportedOSVersion(required: required, running: runningString)
+	}
+
+	static func parseOSVersion(_ string: String) -> [Int]? {
+		let parts = string.trimmingCharacters(in: .whitespaces).split(separator: ".", omittingEmptySubsequences: false)
+		guard !parts.isEmpty, parts.count <= 3 else { return nil }
+		var numbers: [Int] = []
+		for part in parts {
+			guard let n = Int(part), n >= 0 else { return nil }
+			numbers.append(n)
+		}
+		while numbers.count < 3 { numbers.append(0) }
+		return numbers
+	}
+
 	// MARK: - Install (atomic swap with optional escalation)
 
 	/// Atomically swap `targetBundle` with the staged bundle.
@@ -229,12 +268,17 @@ public struct AppUpdateInstaller: Sendable {
 	///   privileges`) and runs an inline shell script. If the user cancels the
 	///   admin prompt, throws `.userCancelled`.
 	///
-	/// Writes a rollback marker on success.
+	/// Writes a rollback marker on success. Throws `.unsupportedOSVersion`
+	/// without touching `target` if the staged bundle's
+	/// `LSMinimumSystemVersion` is newer than `runningOS`.
 	public func installBundle(
 		staged: URL,
 		target: URL,
-		expectedVersion: String
+		expectedVersion: String,
+		runningOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
 	) throws {
+		try ensureSupportsRunningOS(bundle: staged, runningOS: runningOS)
+
 		let parent = target.deletingLastPathComponent()
 		let backup = parent.appendingPathComponent(".\(target.lastPathComponent).backup", isDirectory: true)
 

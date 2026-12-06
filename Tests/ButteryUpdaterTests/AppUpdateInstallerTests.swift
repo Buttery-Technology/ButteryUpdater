@@ -149,4 +149,116 @@ final class AppUpdateInstallerTests: XCTestCase {
 		// Cleanup
 		try? FileManager.default.removeItem(at: backup)
 	}
+
+	// MARK: - Minimum OS gate
+
+	private func writeInfoPlist(in bundle: URL, minimumSystemVersion: String?) throws {
+		let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
+		try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+		var plist: [String: Any] = ["CFBundleShortVersionString": "2.0.0"]
+		if let minimumSystemVersion {
+			plist["LSMinimumSystemVersion"] = minimumSystemVersion
+		}
+		let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+		try data.write(to: contents.appendingPathComponent("Info.plist"))
+	}
+
+	private func os(_ major: Int, _ minor: Int, _ patch: Int = 0) -> OperatingSystemVersion {
+		OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: patch)
+	}
+
+	func test_installBundle_refusesBundleRequiringNewerOS_andLeavesTargetUntouched() throws {
+		let target = sandboxRoot.appendingPathComponent("ButteryAI.app", isDirectory: true)
+		let staged = sandboxRoot.appendingPathComponent("staged/ButteryAI.app", isDirectory: true)
+		try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try makeFakeBundle(at: target, marker: "old")
+		try makeFakeBundle(at: staged, marker: "new")
+		try writeInfoPlist(in: staged, minimumSystemVersion: "26.0")
+
+		XCTAssertThrowsError(
+			try installer.installBundle(staged: staged, target: target, expectedVersion: "2.0.0", runningOS: os(15, 6, 1))
+		) { error in
+			guard case AppUpdateError.unsupportedOSVersion(let required, let running) = error else {
+				XCTFail("Expected .unsupportedOSVersion, got \(error)")
+				return
+			}
+			XCTAssertEqual(required, "26.0")
+			XCTAssertEqual(running, "15.6.1")
+			XCTAssertEqual(
+				error.localizedDescription,
+				"This update requires macOS 26.0 or later, but this Mac is running macOS 15.6.1. The installed app was not changed."
+			)
+		}
+
+		let installedMarker = try String(contentsOf: target.appendingPathComponent("which.txt"), encoding: .utf8)
+		XCTAssertEqual(installedMarker, "old")
+		XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path))
+		let backup = sandboxRoot.appendingPathComponent(".ButteryAI.app.backup", isDirectory: true)
+		XCTAssertFalse(FileManager.default.fileExists(atPath: backup.path))
+		XCTAssertNil(UpdateMarker.read(appName: appName))
+	}
+
+	func test_installBundle_refusesWithRealRunningOS() throws {
+		let target = sandboxRoot.appendingPathComponent("ButteryAI.app", isDirectory: true)
+		let staged = sandboxRoot.appendingPathComponent("staged/ButteryAI.app", isDirectory: true)
+		try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try makeFakeBundle(at: target, marker: "old")
+		try makeFakeBundle(at: staged, marker: "new")
+		try writeInfoPlist(in: staged, minimumSystemVersion: "999.0")
+
+		XCTAssertThrowsError(try installer.installBundle(staged: staged, target: target, expectedVersion: "2.0.0")) { error in
+			guard case AppUpdateError.unsupportedOSVersion = error else {
+				XCTFail("Expected .unsupportedOSVersion, got \(error)")
+				return
+			}
+		}
+		XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("which.txt"), encoding: .utf8), "old")
+	}
+
+	func test_installBundle_installsWhenRunningOSMeetsMinimum() throws {
+		let target = sandboxRoot.appendingPathComponent("ButteryAI.app", isDirectory: true)
+		let staged = sandboxRoot.appendingPathComponent("staged/ButteryAI.app", isDirectory: true)
+		try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try makeFakeBundle(at: target, marker: "old")
+		try makeFakeBundle(at: staged, marker: "new")
+		try writeInfoPlist(in: staged, minimumSystemVersion: "26.0")
+
+		try installer.installBundle(staged: staged, target: target, expectedVersion: "2.0.0", runningOS: os(26, 0))
+
+		XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("which.txt"), encoding: .utf8), "new")
+	}
+
+	func test_ensureSupportsRunningOS_comparesNumerically() throws {
+		let bundle = sandboxRoot.appendingPathComponent("Check.app", isDirectory: true)
+
+		try writeInfoPlist(in: bundle, minimumSystemVersion: "15.0")
+		XCTAssertNoThrow(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(15, 0)))
+		XCTAssertNoThrow(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(26, 1)))
+		XCTAssertThrowsError(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(14, 7, 2)))
+
+		try writeInfoPlist(in: bundle, minimumSystemVersion: "26.10")
+		XCTAssertThrowsError(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(26, 9)))
+		XCTAssertNoThrow(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(26, 10)))
+
+		try writeInfoPlist(in: bundle, minimumSystemVersion: "26.0.1")
+		XCTAssertThrowsError(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(26, 0, 0)))
+	}
+
+	func test_ensureSupportsRunningOS_passesWithoutMinimumOrPlist() throws {
+		let bundle = sandboxRoot.appendingPathComponent("Check.app", isDirectory: true)
+		try makeFakeBundle(at: bundle, marker: "x")
+		XCTAssertNoThrow(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(15, 0)))
+
+		try writeInfoPlist(in: bundle, minimumSystemVersion: nil)
+		XCTAssertNoThrow(try installer.ensureSupportsRunningOS(bundle: bundle, runningOS: os(15, 0)))
+	}
+
+	func test_parseOSVersion() {
+		XCTAssertEqual(AppUpdateInstaller.parseOSVersion("26"), [26, 0, 0])
+		XCTAssertEqual(AppUpdateInstaller.parseOSVersion("26.1"), [26, 1, 0])
+		XCTAssertEqual(AppUpdateInstaller.parseOSVersion("15.6.1"), [15, 6, 1])
+		XCTAssertNil(AppUpdateInstaller.parseOSVersion(""))
+		XCTAssertNil(AppUpdateInstaller.parseOSVersion("26.x"))
+		XCTAssertNil(AppUpdateInstaller.parseOSVersion("1.2.3.4"))
+	}
 }
