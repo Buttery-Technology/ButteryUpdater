@@ -87,16 +87,10 @@ public actor AppUpdateService {
 	/// Sends the current version, platform, and host identifier to the server.
 	/// The server records the check-in for instance tracking.
 	public func checkForUpdates() async throws -> UpdateCheckResult {
-		guard let url = URL(string: "\(serverBaseURL)/api/releases/check/\(appName)") else {
-			throw AppUpdateError.invalidURL("\(serverBaseURL)/api/releases/check/\(appName)")
-		}
-		var request = URLRequest(url: url)
-		request.httpMethod = "GET"
-		request.setValue(currentVersion, forHTTPHeaderField: "X-App-Version")
-		request.setValue(platform, forHTTPHeaderField: "X-App-Platform")
-		request.setValue(hostIdentifier, forHTTPHeaderField: "X-Host-ID")
+		let request = try makeCheckRequest()
+		let url = request.url?.absoluteString ?? ""
 
-		logger.info("Checking for updates: \(url.absoluteString) (version: \(currentVersion), platform: \(self.platform))")
+		logger.info("Checking for updates: \(url) (version: \(currentVersion), platform: \(self.platform))")
 
 		let (data, response) = try await URLSession.shared.data(for: request)
 
@@ -133,6 +127,25 @@ public actor AppUpdateService {
 			minVersion: manifest.minVersion,
 			dockerImage: manifest.dockerImage
 		)
+	}
+
+	func makeCheckRequest() throws -> URLRequest {
+		guard let url = URL(string: "\(serverBaseURL)/api/releases/check/\(appName)") else {
+			throw AppUpdateError.invalidURL("\(serverBaseURL)/api/releases/check/\(appName)")
+		}
+		var request = URLRequest(url: url)
+		request.httpMethod = "GET"
+		request.setValue(currentVersion, forHTTPHeaderField: "X-App-Version")
+		request.setValue(platform, forHTTPHeaderField: "X-App-Platform")
+		request.setValue(hostIdentifier, forHTTPHeaderField: "X-Host-ID")
+		request.setValue(Self.osVersionString(), forHTTPHeaderField: "X-OS-Version")
+		return request
+	}
+
+	static func osVersionString(
+		_ version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+	) -> String {
+		"\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
 	}
 
 	// MARK: - Download
